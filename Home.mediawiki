@@ -1,0 +1,210 @@
+Introduction
+
+The ATCAPI is currently delivered as APIRI (Reference Implementation) and is labelled version 1.00 and aimed at ATCAPI document version 2.17. it contains 3 major sections.
+
+    The first is the FrontPanelManager which manages all communication via /dev/sp6.
+    The second is Libfio which is a shared object library and associated driver to manage FIO communications from multiple application programs.
+    The third is Libtod which is a shared object library wrapping certain time of day system functions in Linux. 
+
+This document is intended to complement the existing ATCAPI documentation version 2.17 and describe additional usage details and special considerations for using the ATCAPI. There are notes for various functions to describe both usage and syntax differences between the implementation and the specification.
+FrontPanelManager (Fpu)
+
+# cat /etc/default/fpui
+DEFAULT_APP SampleApp
+#
+Fpu Introduction
+
+The library file /usr/lib/libfpui.so contains 57 functions defined in the ATCAPI specification and the header file front_panel.h. This library works in concet with the driver file front_panel.ko to fill out support for /dev/fpm. The functions fit into 9 groups.
+
+General Functions - open(), clear(), get_focus(), ...
+
+Attribute Functions - backlight, blink, auto_wrap, ...
+
+Read Functions - read, read_char, read_string
+
+Write Functions - write, write_char, write_string, write_char_at, write_string_at ...
+
+Cursor Functions - get, set, home, set tab, clear tab
+
+Special Character Functions - compose, display
+
+LED Functions - The ATCAPI implements the original /dev/cpuactive for a single color led either on or off and not the multi color led functions in Cobalt. The test program SampleApplication? has been modified so that pressing a "0" key turns the led off and pressing a "1" key turns the led on.
+
+    fpui_set_led(fpui_handle hdl, boolean state) - Econolite added this non-implemented function. Pass 1 for state to turn on, pass 0 for state to turn off.
+
+    fpui_get_led(fpui_handle hdl) - Econolite added this non-implemented function. The ATC specifications defines a write only driver, no read possible, so this routine always returns -1
+
+Aux Switch Functions - readKey Mapping Functions - set, get, delete, reset
+
+In addition, there is are FrontPanelManager, MasterSelection and atc_sc (System Configuration) application binaries. Applications would open /dev/fpm and the FrontPanelManager would control reads and writes to /dev/sp6 and applications would no longer access /dev/sp6.
+Function Usage Details
+fpui_get_window_size(...)
+
+Sends Esc-[-c and expects to get A, B or D corresponding to 4, 8 or 16 lines. It returns -1 when not in focus and 8 when it is in focus and never returns 16 on a Cobalt. Needs to be fixed.
+fpui_open(int flags, const char * regname)
+
+This function may only be called after front_panel.ko, FrontPanelManager & MasterSelection are running and initialized, else it will error out. A program registers with the FrontPanelManager by passing its name as the second argument and it will be included in the MasterSelection list.
+
+One program may be setup with the file /etc/default/fpui and contain the name of a single program limited to a maximum of 16 characters or less including its full path. This file contains a single line and looks like this "DEFAULT_APP /opt/samp". The file is created from MasterSelection by selecting a program and following the screen prompts, typically "*"-Enter on the selected slot.
+fpui_read_aux_switch(filePointer)
+
+This function takes an fpuiPointer, not a auxPointer. It returns -1 if the program is not in focus and the state of the switch if the program is in focus where the state of the switch can be either "0" (off) or "1" (on). This means that the associated functions fpui_open_aux_switch() and fpui_close_aux_swtich() are useless, do nothing and should not be used.= Libfio = This consists of libfio.so & fiodriver.ko.
+Functions that need focus
+
+fpui_clear(...), fpui_get_window_attr(...), fpui_set_character_blink(...), fpui_set-backlight(...), fpui_reset_all_attributes(...), fpui_set_cursor_blink(...), fpui_set_reverse_video(...), fpui_set_underline(...), fpui_set_auto_wrap(...), fpui_set_auto_repeat(...), fpui_set_cursor(...), fpui_set_auto_scroll(...), fpui_get_cursor_position(...), fpui_set_cursor_position(), fpui_home(...), fpui_set_tab(...) & fpui_clear)tab(...) all depend on sending Esc codes to the underlying front panel hardware and can only do this when they have the focus. So these functions will only work correctly when they have the focus.
+fpu notes
+
+    The two Econolite utilities ucupdate and oneDisk both require access to /dev/sp6 to actually update the microcontroller the FrontPanelManager is using. The only viable option I see is to stop the FrontPanelManager before using either of these utilities.
+    The default program could use the default system path to /sbin, but since we are using cramfs, this means it needs to be added to /sbin at the time the filesystem is created by buildroot before our read-only file system is mounted.
+    The System Configuration program atc_sc has a section to set the system time, which it does. But it does not set the rtc time, so it should be modified to add the rtc time setting function call at the end of the system time setting function call.
+    Our BGC contains extensions to Escape sequences used in the API. There are already precedents for special Escape sequence handling, such as the aux switch and it seems reasonable that we add similar extensions for our BGC extensions. 
+
+Libfio
+Fio Introduction
+
+The library file /usr/lib/libfio.so contains 54 functions defined in the ATCAPI specification and the header file fio.h. This library works in concet with the driver file /usr/lib/fiodriver.ko to fill out support for /dev/fio. The functions fit into 7 groups.
+
+General Functions - register(), deregister(), enable(), disable() ...
+
+Input Configuration Functions - inputs_get(), inputs_filter_get()
+
+Output Configuration Functions - outputs_set, outputs_get()
+
+Frame Functions - frame_schedule_get(), set()'
+
+Transistion Buffer Functions - inputs_trans_set(), inputs_trans_get()
+
+Watchdog/Health Monitor Functions - wd_register(), heartbeat()
+
+Fault/Volt Monitor General Functions - set() & get() on fault monitor and voltage monitor.
+
+The shared object libraries opens /dev/fio and controls reads/writes to /dev/sp3s, /dev/sp5s and applications would no longer access /dev/sp3s or /dev/sp5s directly.
+
+struct FIO_IOC_FIOD - This structure contains two parts, an FIO_PORT port and an FIO_DEVICE_TYPE fiod.
+
+/* Port definitions */
+enum fio_port
+{
+	FIO_PORT_SP3 = 	0,
+	FIO_PORT_SP5 = 	1,
+	FIO_PORT_SP8 = 	2,
+	FIO_PORTS_MAX =	3
+};
+typedef	enum fio_port	FIO_PORT;
+
+/* FIOD definitions */
+enum fio_device_type
+{
+	FIO_UNDEF,		/* Don't use 0 */
+	FIO332,			/* Caltrans 332 */
+	FIOTS1,			/* NEMA TS1 or TS2-T2 */
+	FIOTS2,			/* NEMA TS2-T1 */
+	FIOMMU,			/* MMU */
+	FIODR1,			/* Detector BIU 1 */
+	FIODR2,			/* Detector BIU 2 */
+	FIODR3,			/* Detector BIU 3 */
+	FIODR4,			/* Detector BIU 4 */
+	FIODR5,			/* Detector BIU 5 */
+	FIODR6,			/* Detector BIU 6 */
+	FIODR7,			/* Detector BIU 7 */
+	FIODR8,			/* Detector BIU 8 */
+	FIOTF1,			/* T&F BIU 1 */
+	FIOTF2,			/* T&F BIU 2 */
+	FIOTF3,			/* T&F BIU 3 */
+	FIOTF4,			/* T&F BIU 4 */
+	FIOTF5,			/* T&F BIU 5 */
+	FIOTF6,			/* T&F BIU 6 */
+	FIOTF7,			/* T&F BIU 7 */
+	FIOTF8,			/* T&F BIU 8 */
+	FIOCMU,			/* CMU */
+	FIOINSIU1,		/* Input SIU 1 */
+	FIOINSIU2,		/* Input SIU 2 */
+	FIOINSIU3,		/* Input SIU 3 */
+	FIOINSIU4,		/* Input SIU 4 */
+	FIOINSIU5,		/* Input SIU 5 */
+	FIOOUT6SIU1,		/* Output 6p SIU 1 */
+	FIOOUT6SIU2,		/* Output 6p SIU 2 */
+	FIOOUT6SIU3,		/* Output 6p SIU 3 */
+	FIOOUT6SIU4,		/* Output 6p SIU 4 */
+	FIOOUT14SIU1,		/* Output 14p SIU 1 */
+	FIOOUT14SIU2,		/* Output 14p SIU 2 */
+	FIOD_MAX,			/* Total number of FIODs defined */
+	FIOD_ALL = FIOD_MAX	/* All FIOD targets */
+};
+typedef	enum fio_device_type	FIO_DEVICE_TYPE;
+
+
+/* Request enabling / disabling of a FIOD on a port */
+struct fio_ioc_fiod
+{
+	FIO_PORT	port;	/* Port to enable / disable FIOD on */
+	FIO_DEVICE_TYPE	fiod;   /* FIOD to enable / disable */
+};
+typedef struct fio_ioc_fiod	FIO_IOC_FIOD;
+
+This is an example of initializing and using the library.
+
+FIO_APP_HANDLE		fio_handle;
+FIO_DEV_HANDLE		dev_handle;
+
+fio_handle = fio_register();
+// Register for a particular port and fio device
+// SP5S and FIO332 in this example
+dev_handle = fio_fiod_register( fio_handle, FIO_PORT_SP5, FIO332 );
+// Then use the fio_handle and dev_handle for other functions as required
+fio_fiod_outputs_reservation_set( fio_handle, dev_handle, ... );
+
+Function Usage Details
+fio_fiod_outputs_set(...)
+
+Arguments 3 and 4 are unsigned char *ls_plus and *ls_minus. These are interpreted one way for type 10 frames in NEMA (pp.3.3.1.4.1.5) and a different way in TEES (pp.9.3.8.4) and in TEES are perceived of as *output instead of *ls_plus and *control instead of *ls_minus. It is worth reviewing both these paragraphs and watching out for byte swapping in the FIO_BITS_ macros.
+FIO_BITS_CLEAR(...), FIO_BIT_SET(...), FIO_BIT_CLEAR(...), FIO_BIT_TEST(...)
+
+The BIT/BITS macros have a unique bit ordering scheme that is different then bits in the integers in our CPU's.
+
+/* Macros for managing bit arrays */
+/* These macros assume that the bit array is ordered as followes:
+| 7 | 6 | 5 | 4 | 3 | 2 | 1 | 0 | 15 | 14 | 13 | 12 | 11 | 10 | 9 | 8 |
+Such that the msb of each byte is on the left end, and the lsb is
+on the right */
+fio notes
+
+    Looks like we have to be careful of bit some non-standard bit numbering in fio library.
+    
+Libtod
+Tod Introduction
+
+The library file /usr/lib/libtod.so contains 14 functions defined in the ATCAPI specification and the header file tod.h. Those functions that set the time, timezone & DST (Daylight Savings Time) functions, manipulate files and perform system calls into the underlying operating system, which are half of the functions. The other half perform ioctl calls into the ATC defined /dev/tod driver to accomplish the traffic specific functions.
+
+tod_apiver(void) - returns a string constant defined in the sourc file.
+
+tod_get_timesrc(void) - returns ioctl result of ATC_TOD_GET_TIMESRC from driver.
+
+tod_get_timesrc_freq(void) - returns ioctl result of ATC_TOD_GET_INPUT_FREQ from driver.
+
+tod_set_timesrc(void) - returns ioctl result of ATC_TOD_SET_TIMESRC from driver.
+
+tod_request_tick_signal(int signal) - returns ioctl result of ATC_TOD_REQUEST_TICK_SIG from driver.
+
+tod_cancel_tick_signal(int signal) - returns ioctl result of ATC_TOD_CANCEL_TICK_SIG from driver.
+
+tod_request_onchange_signal(int signal) - returns ioctl result of ATC_TOD_REQUEST_ONCHANGE_SIG from driver.
+
+tod_cancel_onchange_signal(void) - returns ioctl result of ATC_TOD_CANCEL_ONCHANGE_SIG from driver.
+
+tod_get_dst_info(dst_info_t *) - Opens /etc/localtime and looks for "TZif" string, uses that to return dst info.
+
+tod_set_dst_info(dst_info_t *) - Writes /etc/localtime and associated "TZif" string.
+
+tod_get_dst_state(void) - Calls standard function tzset().'
+
+tod_set_dst_state(void) - Calls standard function tzset(). Appears incomplete based on its source comments.
+
+tod_get (timeval *, int *tzsec_off, int *dst_off) - Calls standard function localtime(). Optionallychanges *tzsec_off & *dst_off.
+
+tod_set (timeval *, int *tzsec_off) - Manipulates /etc/localtime and calls tzset().
+tod notes
+
+    We should add rtc writes to set system time library calls to write the rtc in addition to the specified system clock. 
+
+. 
